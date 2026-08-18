@@ -1,0 +1,903 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>蔵書管理アプリ</title>
+  
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  
+  <!-- React & ReactDOM -->
+  <script src="https://unpkg.com/react@18/umd/react.development.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js" crossorigin></script>
+  
+  <!-- Babel (ブラウザ内でJSXをコンパイルするため) -->
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    }
+    .animate-fade-in {
+      animation: fadeIn 0.2s ease-out;
+    }
+    @keyframes fadeIn {
+      from { opacity: 0; }
+      to { opacity: 1; }
+    }
+    /* ドラッグ時の標準動作による選択を防止 */
+    .select-none {
+      user-select: none;
+    }
+  </style>
+</head>
+<body class="bg-slate-50 text-gray-800">
+  <div id="root"></div>
+
+  <!-- Reactコードの開始 -->
+  <script type="text/babel">
+    const { useState, useEffect } = React;
+
+    // カラムの定義（「積読」「読了」「搬入候補」「搬入する」「搬入済み」「売れた」）
+    const COLUMNS = [
+      { id: 'unread', label: '積読', headerColor: 'bg-slate-700' },
+      { id: 'read', label: '読了', headerColor: 'bg-blue-600' },
+      { id: 'candidate', label: '搬入候補', headerColor: 'bg-amber-500' },
+      { id: 'to_sell', label: '搬入する', headerColor: 'bg-orange-500' },
+      { id: 'shipped', label: '搬入済み', headerColor: 'bg-indigo-500' },
+      { id: 'sold', label: '売れた', headerColor: 'bg-emerald-600' },
+    ];
+
+    // ラベル（黄：販促、赤：レギュラー、青：新品）の定義
+    const LABELS = [
+      { id: 'promo', label: '販促', activeClass: 'bg-yellow-100 text-yellow-800 border-yellow-400 font-semibold' },
+      { id: 'regular', label: 'レギュラー', activeClass: 'bg-red-100 text-red-800 border-red-400 font-semibold' },
+      { id: 'new', label: '新品', activeClass: 'bg-blue-100 text-blue-800 border-blue-400 font-semibold' },
+    ];
+
+    const initialBooks = [];
+
+    // ID生成
+    const generateId = () => {
+      if (typeof crypto !== 'undefined' && crypto.randomUUID) {
+        return crypto.randomUUID();
+      }
+      return Date.now().toString(36) + Math.random().toString(36).substring(2);
+    };
+
+    const TrashIcon = () => (
+      <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M3 6h18"></path>
+        <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"></path>
+        <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"></path>
+      </svg>
+    );
+
+    const BookIcon = ({ className = "w-5 h-5" }) => (
+      <svg xmlns="http://www.w3.org/2000/svg" className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" />
+      </svg>
+    );
+
+    const Card = ({ book, onDelete, onUpdateBook, onEdit }) => {
+      const [isDragging, setIsDragging] = useState(false);
+
+      const handleDragStart = (e) => {
+        e.dataTransfer.setData('cardId', book.id);
+        e.dataTransfer.effectAllowed = 'move';
+        setTimeout(() => setIsDragging(true), 0);
+      };
+
+      const handleDragEnd = () => {
+        setIsDragging(false);
+      };
+
+      const profit = (book.sellingPrice !== undefined && book.costPrice !== undefined && book.sellingPrice !== '' && book.costPrice !== '') 
+        ? Math.floor(Number(book.sellingPrice) * 0.85) - Number(book.costPrice)
+        : null;
+
+      return (
+        <div
+          draggable
+          onDragStart={handleDragStart}
+          onDragEnd={handleDragEnd}
+          className={`bg-white p-2 rounded-lg shadow-sm border border-gray-200 cursor-grab active:cursor-grabbing group relative 
+            ${isDragging ? 'opacity-40 ring-2 ring-indigo-400' : 'hover:shadow-md hover:border-indigo-300'} 
+            transition-all duration-200 flex flex-col gap-1`}
+        >
+          <div className="flex items-center justify-between gap-1 pr-4">
+            <div className="flex items-center gap-1.5 overflow-hidden flex-1 min-w-0">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onUpdateBook(book.id, { completed: !book.completed });
+                }}
+                onMouseDown={(e) => e.stopPropagation()}
+                className={`flex-shrink-0 w-3.5 h-3.5 rounded-full border transition-all flex items-center justify-center cursor-pointer ${
+                  book.completed 
+                    ? 'bg-emerald-500 border-emerald-500 text-white shadow-sm' 
+                    : 'border-gray-300 hover:border-emerald-400 bg-white text-transparent'
+                }`}
+                title={book.completed ? '完了' : '未完了'}
+                aria-label="完了状態の切替"
+              >
+                <span className="text-[9px] font-bold leading-none select-none">✓</span>
+              </button>
+
+              {(book.labels && book.labels.length > 0) && (
+                <div className="flex gap-0.5 flex-shrink-0">
+                  {LABELS.map(label => {
+                    if (!(book.labels || []).includes(label.id)) return null;
+                    return (
+                      <span key={label.id} className={`text-[7px] px-1 py-0.2 rounded border ${label.activeClass}`}>
+                        {label.label}
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
+
+              <h3 
+                onClick={() => onEdit(book)}
+                className="text-base font-bold truncate text-gray-800 hover:text-indigo-600 hover:underline cursor-pointer transition-colors flex-1"
+                title={`${book.title}（タップで編集）`}
+              >
+                {book.title}
+              </h3>
+            </div>
+            
+            <button 
+              onClick={() => onDelete(book.id)}
+              className="absolute top-1.5 right-1.5 text-gray-300 hover:text-red-500 hover:bg-red-50 p-0.5 rounded transition-colors opacity-0 group-hover:opacity-100 focus:opacity-100"
+              aria-label="削除"
+              title="削除"
+            >
+              <TrashIcon />
+            </button>
+          </div>
+
+          <div className="bg-slate-50 p-0.5 rounded border border-slate-200 grid grid-cols-3 gap-0.5 items-center text-center">
+            <div className="relative flex items-center justify-center">
+              <span className="text-[7px] text-gray-400 pl-0.5 select-none">¥</span>
+              <input 
+                type="number" 
+                value={book.costPrice || ''}
+                onChange={(e) => onUpdateBook(book.id, { costPrice: e.target.value })}
+                onMouseDown={(e) => e.stopPropagation()} 
+                className="w-full text-[8px] border-0 bg-transparent py-0.5 px-0.5 text-center font-medium focus:outline-none focus:bg-white focus:ring-1 focus:ring-indigo-500 rounded text-gray-700"
+                placeholder="仕入"
+                title="仕入れ値"
+              />
+            </div>
+
+            <div className="relative flex items-center justify-center border-l border-slate-200">
+              <span className="text-[7px] text-gray-400 pl-0.5 select-none">¥</span>
+              <input 
+                type="number" 
+                value={book.sellingPrice || ''}
+                onChange={(e) => onUpdateBook(book.id, { sellingPrice: e.target.value })}
+                onMouseDown={(e) => e.stopPropagation()}
+                className="w-full text-[8px] border-0 bg-transparent py-0.5 px-0.5 text-center font-medium focus:outline-none focus:bg-white focus:ring-1 focus:ring-indigo-500 rounded text-gray-700"
+                placeholder="売価"
+                title="売価"
+              />
+            </div>
+
+            <div className="border-l border-slate-200 flex items-center justify-center py-0.5 px-0.5" title="利益">
+              <span className={`text-[8px] font-bold truncate ${
+                profit === null ? 'text-gray-400' :
+                profit > 0 ? 'text-emerald-600' : 
+                profit < 0 ? 'text-red-500' : 'text-gray-600'
+              }`}>
+                { profit !== null ? `¥${profit.toLocaleString()}` : '-' }
+              </span>
+            </div>
+          </div>
+        </div>
+      );
+    };
+
+    const EditModal = ({ book, isOpen, onClose, onSave }) => {
+      if (!isOpen || !book) return null;
+
+      const [title, setTitle] = useState(book.title);
+      const [labels, setLabels] = useState(book.labels || []);
+      const [memo, setMemo] = useState(book.memo || '');
+      const [isLoadingInfo, setIsLoadingInfo] = useState(false);
+
+      useEffect(() => {
+        setTitle(book.title);
+        setLabels(book.labels || []);
+        setMemo(book.memo || '');
+        setIsLoadingInfo(false);
+      }, [book]);
+
+      const handleToggleLabel = (labelId) => {
+        setLabels(prev =>
+          prev.includes(labelId)
+            ? prev.filter(id => id !== labelId)
+            : [...prev, labelId]
+        );
+      };
+
+      const handleFetchBookInfo = async () => {
+        if (!title.trim()) return;
+        setIsLoadingInfo(true);
+
+        try {
+          const apiKey = ""; // APIキーの設定が必要であればここに
+          const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${apiKey}`;
+
+          const systemPrompt = "あなたは本屋・図書管理のAIアシスタントです。指定された本のタイトルについてWeb検索を行い、その本の内容、概要、要約、主な魅力を短く日本語でわかりやすくまとめてください（200文字程度）。";
+          const userPrompt = `書籍「${title}」の概要・あらすじ・内容紹介を検索して要約してください。`;
+
+          const payload = {
+            contents: [{ parts: [{ text: userPrompt }] }],
+            tools: [{ "google_search": {} }],
+            systemInstruction: { parts: [{ text: systemPrompt }] }
+          };
+
+          const response = await fetch(apiUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          });
+
+          const result = await response.json();
+          const text = result?.candidates?.[0]?.content?.parts?.[0]?.text;
+
+          if (text) {
+            setMemo(prev => prev ? `${prev}\n\n【書籍概要】\n${text.trim()}` : text.trim());
+          }
+        } catch (error) {
+          console.error('Failed to fetch book info:', error);
+        } finally {
+          setIsLoadingInfo(false);
+        }
+      };
+
+      const handleSave = (e) => {
+        e.preventDefault();
+        if (!title.trim()) return;
+        onSave(book.id, { title: title.trim(), labels, memo });
+        onClose();
+      };
+
+      return (
+        <div 
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4 animate-fade-in"
+          onClick={onClose}
+        >
+          <div 
+            className="bg-white rounded-xl shadow-2xl w-full max-w-md p-6 space-y-4 border border-gray-100 max-h-[90vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex justify-between items-center border-b border-gray-100 pb-3 flex-shrink-0">
+              <h2 className="text-lg font-bold text-gray-800">本の詳細・編集</h2>
+              <button 
+                type="button"
+                onClick={onClose} 
+                className="text-gray-400 hover:text-gray-600 text-xl font-bold p-1 rounded hover:bg-gray-100 transition-colors"
+              >
+                ×
+              </button>
+            </div>
+
+            <form onSubmit={handleSave} className="space-y-4 overflow-y-auto flex-1 pr-1">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-gray-600">タイトル</label>
+                <input
+                  type="text"
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-gray-50 focus:bg-white text-gray-800 font-medium"
+                  placeholder="本のタイトル"
+                  required
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-gray-600">ラベル設定</label>
+                <div className="flex gap-2">
+                  {LABELS.map(l => {
+                    const isSelected = labels.includes(l.id);
+                    return (
+                      <button
+                        key={l.id}
+                        type="button"
+                        onClick={() => handleToggleLabel(l.id)}
+                        className={`flex-1 py-1.5 px-2 rounded-lg text-xs border font-medium transition-all cursor-pointer ${
+                          isSelected 
+                            ? `${l.activeClass} shadow-sm ring-1 ring-offset-1 ring-gray-300` 
+                            : 'bg-gray-50 text-gray-500 border-gray-200 hover:bg-gray-100'
+                        }`}
+                      >
+                        {isSelected ? `✓ ${l.label}` : l.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="block text-xs font-semibold text-gray-600">メモ（非公開）</label>
+                  <button
+                    type="button"
+                    onClick={handleFetchBookInfo}
+                    disabled={isLoadingInfo || !title.trim()}
+                    className="text-xs text-indigo-600 hover:text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 px-2.5 py-1 rounded-md transition-colors flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  >
+                    {isLoadingInfo ? '🔍 検索中...' : '✨ Webから説明を取得'}
+                  </button>
+                </div>
+                <textarea
+                  rows={4}
+                  value={memo}
+                  onChange={(e) => setMemo(e.target.value)}
+                  placeholder="読書メモ、状態、あらすじ、仕入れ先のメモなど..."
+                  className="w-full border border-gray-300 rounded-lg p-3 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-gray-50 focus:bg-white text-gray-800 leading-relaxed resize-none"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-gray-100 flex-shrink-0">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="px-4 py-2 rounded-lg text-sm font-medium text-gray-600 bg-gray-100 hover:bg-gray-200 transition-colors cursor-pointer"
+                >
+                  キャンセル
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-lg text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-700 shadow-sm transition-colors cursor-pointer"
+                >
+                  保存する
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      );
+    };
+
+    const SnsPromoModal = ({ isOpen, onClose, shippedBooks }) => {
+      if (!isOpen) return null;
+
+      const [selectedBookId, setSelectedBookId] = useState('auto-ai');
+      const [platform, setPlatform] = useState('x');
+      const [tone, setTone] = useState('catchy');
+      const [generatedText, setGeneratedText] = useState('');
+      const [isGenerating, setIsGenerating] = useState(false);
+      const [copied, setCopied] = useState(false);
+
+      const selectedBook = selectedBookId === 'auto-ai' 
+        ? (shippedBooks.length > 0 ? shippedBooks[Math.floor(Math.random() * shippedBooks.length)] : null)
+        : shippedBooks.find(b => b.id === selectedBookId) || shippedBooks[0];
+
+      const handleGenerate = async () => {
+        if (!selectedBook) return;
+        setIsGenerating(true);
+        setCopied(false);
+
+        try {
+          const platformName = platform === 'x' ? 'X（旧Twitter）' : 'Instagram';
+          const toneLabel = tone === 'catchy' ? 'キャッチーで目を惹くスタイル' : tone === 'polite' ? '丁寧で落ち着いた紹介文' : '熱意のこもった情熱的な文章';
+          
+          const systemPrompt = `あなたは本屋・個人棚主のSNSマーケティング専門家です。指定された本についての${platformName}向けの魅力的なSNS告知・販促ポスト文を作成してください。
+ウェブ検索を利用してその本の内容や魅力を把握し、購買意欲を高める紹介文を作成してください。
+
+【厳格な出力ルール】
+・「承知いたしました」「以下が投稿文です」などの挨拶、前置き、解説、後書きは一切出力しないでください。
+・そのままSNSにコピペして投稿できる「投稿本文とハッシュタグのみ」を直接出力してください。
+
+【要件】
+・プラットフォーム: ${platformName}
+・トーン: ${toneLabel}
+・本の価格やラベル、メモの情報（指定がある場合）を自然に盛り込むこと
+・読者の興味を引くキャッチコピーを冒頭に置くこと
+・適切な絵文字や改行を使い読みやすくすること
+・関連する効果的なハッシュタグを3〜5個含めること`;
+
+          const userQuery = `以下の「搬入済み」書籍のSNS販促文を作成してください。
+タイトル: ${selectedBook.title}
+販売価格: ${selectedBook.sellingPrice ? `¥${Number(selectedBook.sellingPrice).toLocaleString()}` : '未設定'}
+付与ラベル: ${selectedBook.labels && selectedBook.labels.length > 0 ? selectedBook.labels.map(l => LABELS.find(x => x.id === l)?.label).filter(Boolean).join(', ') : 'なし'}
+メモ・補足: ${selectedBook.memo || '特になし'}`;
+
+          const apiKey = ""; // APIキーの設定が必要であればここに
+          const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${apiKey}`;
+
+          const payload = {
+            contents: [{ parts: [{ text: userQuery }] }],
+            tools: [{ "google_search": {} }],
+            systemInstruction: { parts: [{ text: systemPrompt }] }
+          };
+
+          const response = await fetch(apiUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          });
+
+          const result = await response.json();
+          const text = result?.candidates?.[0]?.content?.parts?.[0]?.text;
+
+          if (text) {
+            setGeneratedText(text.trim());
+          } else {
+            setGeneratedText('申し訳ありません。販促文の生成に失敗しました。もう一度お試しください。');
+          }
+        } catch (error) {
+          console.error('Failed to generate SNS promo text:', error);
+          setGeneratedText('エラーが発生しました。ネットワーク環境などを確認の上、再試行してください。');
+        } finally {
+          setIsGenerating(false);
+        }
+      };
+
+      const handleCopy = async () => {
+        if (!generatedText) return;
+
+        try {
+          if (navigator.clipboard && window.isSecureContext) {
+            await navigator.clipboard.writeText(generatedText);
+            setCopied(true);
+            setTimeout(() => setCopied(false), 2000);
+            return;
+          }
+        } catch (err) {
+          console.warn('Clipboard API error, using fallback:', err);
+        }
+
+        try {
+          const textArea = document.createElement('textarea');
+          textArea.value = generatedText;
+          textArea.style.position = 'fixed';
+          textArea.style.left = '-9999px';
+          textArea.style.top = '0';
+          textArea.style.opacity = '0';
+          document.body.appendChild(textArea);
+          textArea.focus();
+          textArea.select();
+
+          const successful = document.execCommand('copy');
+          document.body.removeChild(textArea);
+
+          if (successful) {
+            setCopied(true);
+            setTimeout(() => setCopied(false), 2000);
+          }
+        } catch (fallbackErr) {
+          console.error('Failed to copy text using fallback:', fallbackErr);
+        }
+      };
+
+      return (
+        <div 
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4 animate-fade-in"
+          onClick={onClose}
+        >
+          <div 
+            className="bg-white rounded-xl shadow-2xl w-full max-w-lg p-6 space-y-4 border border-gray-100 max-h-[90vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex justify-between items-center border-b border-gray-100 pb-3 flex-shrink-0">
+              <div className="flex items-center gap-2">
+                <span className="text-xl">📢</span>
+                <h2 className="text-lg font-bold text-gray-800">SNS販促文の提案</h2>
+              </div>
+              <button 
+                type="button"
+                onClick={onClose} 
+                className="text-gray-400 hover:text-gray-600 text-xl font-bold p-1 rounded hover:bg-gray-100 transition-colors"
+              >
+                ×
+              </button>
+            </div>
+
+            {shippedBooks.length === 0 ? (
+              <div className="py-8 text-center text-gray-500 space-y-2">
+                <p className="text-2xl">📦</p>
+                <p className="text-sm font-medium">「搬入済み」のリストに本がありません。</p>
+                <p className="text-xs text-gray-400">本を「搬入済み」に移動してからご利用ください。</p>
+              </div>
+            ) : (
+              <div className="space-y-4 overflow-y-auto flex-1 pr-1">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-semibold text-gray-600">
+                    1. 販促する本を選択
+                  </label>
+                  <select
+                    value={selectedBookId}
+                    onChange={(e) => {
+                      setSelectedBookId(e.target.value);
+                      setGeneratedText('');
+                    }}
+                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-purple-500 bg-gray-50 focus:bg-white text-gray-800 font-medium"
+                  >
+                    <option value="auto-ai">✨ 【AIにおまかせ】搬入済みから自動選定</option>
+                    {shippedBooks.map(b => (
+                      <option key={b.id} value={b.id}>
+                        {b.title} {b.sellingPrice ? `(¥${Number(b.sellingPrice).toLocaleString()})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="block text-[11px] font-semibold text-gray-600">投稿先SNS</label>
+                    <div className="flex rounded-lg border border-gray-200 p-0.5 bg-gray-50">
+                      <button
+                        type="button"
+                        onClick={() => setPlatform('x')}
+                        className={`flex-1 text-xs py-1.5 rounded-md font-medium transition-all ${
+                          platform === 'x' ? 'bg-white text-gray-900 shadow-sm font-bold' : 'text-gray-500 hover:text-gray-700'
+                        }`}
+                      >
+                        X (Twitter)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPlatform('instagram')}
+                        className={`flex-1 text-xs py-1.5 rounded-md font-medium transition-all ${
+                          platform === 'instagram' ? 'bg-white text-pink-600 shadow-sm font-bold' : 'text-gray-500 hover:text-gray-700'
+                        }`}
+                      >
+                        Instagram
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="block text-[11px] font-semibold text-gray-600">文体・トーン</label>
+                    <select
+                      value={tone}
+                      onChange={(e) => setTone(e.target.value)}
+                      className="w-full border border-gray-200 rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-purple-500 bg-gray-50 text-gray-700"
+                    >
+                      <option value="catchy">キャッチー・目を惹く</option>
+                      <option value="polite">丁寧・誠実</option>
+                      <option value="passionate">熱意・おすすめ推し</option>
+                    </select>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleGenerate}
+                  disabled={isGenerating || !selectedBook}
+                  className="w-full bg-purple-600 hover:bg-purple-700 disabled:bg-purple-300 text-white font-medium py-2.5 px-4 rounded-lg shadow-sm transition-all flex items-center justify-center gap-2 text-sm cursor-pointer disabled:cursor-not-allowed"
+                >
+                  {isGenerating ? (
+                    <>
+                      <span className="inline-block animate-spin text-white">🌀</span>
+                      <span>AIがWeb情報を検索して文面を生成中...</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>✨ 販促テキストを自動生成する</span>
+                    </>
+                  )}
+                </button>
+
+                {generatedText && (
+                  <div className="space-y-2 pt-2 border-t border-gray-100">
+                    <div className="flex items-center justify-between">
+                      <label className="block text-xs font-semibold text-purple-700">
+                        生成された販促文案 {selectedBookId === 'auto-ai' && selectedBook ? `（選ばれた本: ${selectedBook.title}）` : ''}
+                      </label>
+                      <button
+                        type="button"
+                        onClick={handleCopy}
+                        className="text-xs bg-purple-50 hover:bg-purple-100 text-purple-700 font-medium px-2.5 py-1 rounded border border-purple-200 transition-colors flex items-center gap-1 cursor-pointer"
+                      >
+                        {copied ? <span>✓ コピーしました！</span> : <span>📋 クリップボードにコピー</span>}
+                      </button>
+                    </div>
+                    <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 text-xs text-gray-800 whitespace-pre-wrap leading-relaxed max-h-48 overflow-y-auto font-sans select-all">
+                      {generatedText}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex justify-end pt-2 border-t border-gray-100 flex-shrink-0">
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-2 rounded-lg text-sm font-medium text-gray-600 bg-gray-100 hover:bg-gray-200 transition-colors cursor-pointer"
+              >
+                閉じる
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    };
+
+    const Column = ({ column, books, onDropCard, onDelete, onStatusChange, onUpdateBook, onEdit, onAddBook }) => {
+      const [isOver, setIsOver] = useState(false);
+      const [isAdding, setIsAdding] = useState(false);
+      const [quickTitle, setQuickTitle] = useState('');
+
+      const handleQuickAdd = (e) => {
+        e.preventDefault();
+        if (!quickTitle.trim()) return;
+        onAddBook(quickTitle.trim(), column.id);
+        setQuickTitle('');
+        setIsAdding(false);
+      };
+
+      const handleKeyDown = (e) => {
+        if (e.key === 'Escape') {
+          setIsAdding(false);
+          setQuickTitle('');
+        }
+      };
+
+      const totalCost = books.reduce((sum, book) => {
+        const cost = Number(book.costPrice);
+        return sum + (isNaN(cost) || book.costPrice === '' ? 0 : cost);
+      }, 0);
+
+      const totalProfit = books.reduce((sum, book) => {
+        if (book.sellingPrice !== undefined && book.costPrice !== undefined && book.sellingPrice !== '' && book.costPrice !== '') {
+          const profit = Math.floor(Number(book.sellingPrice) * 0.85) - Number(book.costPrice);
+          return sum + (isNaN(profit) ? 0 : profit);
+        }
+        return sum;
+      }, 0);
+
+      const handleDragOver = (e) => {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+        setIsOver(true);
+      };
+
+      const handleDragLeave = () => {
+        setIsOver(false);
+      };
+
+      const handleDrop = (e) => {
+        e.preventDefault();
+        setIsOver(false);
+        const cardId = e.dataTransfer.getData('cardId');
+        if (cardId) {
+          onDropCard(cardId, column.id);
+        }
+      };
+
+      return (
+        <div
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
+          onDrop={handleDrop}
+          className={`flex-shrink-0 w-72 sm:w-80 flex flex-col bg-slate-100/80 rounded-xl border-2 
+            ${isOver ? 'border-indigo-400 bg-indigo-50/50 border-dashed' : 'border-transparent'} 
+            transition-all duration-200 h-full max-h-full`}
+        >
+          <div className={`${column.headerColor} text-white font-bold py-2.5 px-3.5 rounded-t-xl shadow-sm flex justify-between items-center text-sm`}>
+             <span className="tracking-wide">{column.label}</span>
+             <span className="bg-white/20 text-white px-2 py-0.5 rounded-full text-xs font-medium">
+               {books.length}
+             </span>
+          </div>
+          
+          <div className="bg-slate-200/70 px-3 py-1 flex justify-between items-center text-[11px] font-medium border-b border-slate-200/80 text-slate-600">
+            <div className="flex items-center gap-1">
+              <span className="text-[10px] text-slate-500 font-normal">仕入:</span>
+              <span className="font-bold text-slate-700">¥{totalCost.toLocaleString()}</span>
+            </div>
+            <div className="flex items-center gap-1">
+              <span className="text-[10px] text-slate-500 font-normal">利益:</span>
+              <span className={`font-bold ${
+                totalProfit > 0 ? 'text-emerald-600' : 
+                totalProfit < 0 ? 'text-red-500' : 'text-slate-700'
+              }`}>
+                ¥{totalProfit.toLocaleString()}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-2.5 space-y-2.5 min-h-[150px]">
+            {books.map(book => (
+              <Card 
+                key={book.id} 
+                book={book} 
+                onDelete={onDelete} 
+                onStatusChange={onStatusChange}
+                onUpdateBook={onUpdateBook}
+                onEdit={onEdit}
+              />
+            ))}
+            {books.length === 0 && !isAdding && (
+              <div className="h-16 flex items-center justify-center border-2 border-dashed border-gray-300 rounded-lg p-3">
+                <p className="text-gray-400 text-xs text-center">ここにカードをドロップ</p>
+              </div>
+            )}
+
+            {isAdding ? (
+              <form onSubmit={handleQuickAdd} className="bg-white p-2 rounded-lg border border-indigo-300 shadow-sm space-y-1.5">
+                <input
+                  type="text"
+                  value={quickTitle}
+                  onChange={(e) => setQuickTitle(e.target.value)}
+                  onKeyDown={handleKeyDown}
+                  placeholder="タイトルを入力..."
+                  autoFocus
+                  className="w-full text-xs border border-gray-300 rounded px-2 py-1.5 focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-gray-50 focus:bg-white text-gray-800"
+                />
+                <div className="flex items-center justify-end gap-1">
+                  <button
+                    type="button"
+                    onClick={() => { setIsAdding(false); setQuickTitle(''); }}
+                    className="text-xs px-2 py-1 text-gray-500 hover:text-gray-700 hover:bg-gray-100 rounded transition-colors cursor-pointer"
+                  >
+                    キャンセル
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={!quickTitle.trim()}
+                    className="text-xs px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-300 text-white rounded font-medium shadow-sm transition-colors cursor-pointer"
+                  >
+                    追加
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setIsAdding(true)}
+                className="w-full py-1.5 px-2.5 text-xs text-slate-500 hover:text-indigo-600 hover:bg-white/80 rounded-lg border border-dashed border-slate-300 hover:border-indigo-300 flex items-center justify-center gap-1 transition-all cursor-pointer font-medium group"
+              >
+                <span className="text-sm font-bold leading-none text-slate-400 group-hover:text-indigo-600">+</span>
+                <span>カードを追加</span>
+              </button>
+            )}
+          </div>
+        </div>
+      );
+    };
+
+    function App() {
+      const [books, setBooks] = useState(() => {
+        try {
+          const item = window.localStorage.getItem('library-kanban-data');
+          if (item) {
+            const parsedData = JSON.parse(item);
+            if (Array.isArray(parsedData) && parsedData.length > 0) {
+              return parsedData;
+            }
+          }
+          return initialBooks;
+        } catch (error) {
+          console.error('LocalStorage load error', error);
+          return initialBooks;
+        }
+      });
+
+      const [editingBook, setEditingBook] = useState(null);
+      const [isSnsModalOpen, setIsSnsModalOpen] = useState(false);
+
+      const shippedBooks = books.filter(b => b.status === 'shipped');
+
+      // ローカルストレージに保存
+      useEffect(() => {
+        try {
+          window.localStorage.setItem('library-kanban-data', JSON.stringify(books));
+        } catch (error) {
+          console.warn('LocalStorage save error', error);
+        }
+      }, [books]);
+
+      const handleAddBook = (title, status = 'unread') => {
+        if (!title.trim()) return;
+        
+        const newBook = {
+          id: generateId(),
+          title: title.trim(),
+          status: status,
+          costPrice: '',
+          sellingPrice: '',
+          labels: [],
+          memo: ''
+        };
+        
+        setBooks(prevBooks => [...prevBooks, newBook]);
+      };
+
+      const handleUpdateBook = (id, updates) => {
+        setBooks(prevBooks => 
+          prevBooks.map(book => 
+            book.id === id ? { ...book, ...updates } : book
+          )
+        );
+      };
+
+      const handleDropCard = (cardId, newStatus) => {
+        setBooks(prevBooks => 
+          prevBooks.map(book => 
+            book.id === cardId ? { ...book, status: newStatus } : book
+          )
+        );
+      };
+
+      const handleStatusChange = (cardId, newStatus) => {
+        handleDropCard(cardId, newStatus);
+      };
+
+      const handleDelete = (id) => {
+        setBooks(prevBooks => prevBooks.filter(book => book.id !== id));
+      };
+
+      return (
+        <div className="min-h-screen bg-slate-50 flex flex-col font-sans">
+          <header className="bg-white shadow-sm px-2 sm:px-6 py-2 flex items-center justify-between gap-1 sm:gap-2 border-b border-gray-200 z-10 sticky top-0 w-full">
+            <div className="flex items-center gap-1 sm:gap-2 min-w-0">
+              <div className="p-1 sm:p-1.5 bg-indigo-100 text-indigo-700 rounded-lg flex-shrink-0">
+                <BookIcon className="w-4 h-4 sm:w-5 sm:h-5" />
+              </div>
+              <div className="flex flex-col sm:flex-row sm:items-center sm:gap-2 min-w-0">
+                <h1 className="text-sm sm:text-xl font-bold text-gray-800 tracking-tight truncate">蔵書管理</h1>
+              </div>
+            </div>
+            
+            <div className="flex items-center gap-1 sm:gap-1.5 flex-shrink-0">
+              <button
+                onClick={() => setIsSnsModalOpen(true)}
+                type="button"
+                className="text-[9px] sm:text-xs bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-300 font-medium px-1.5 sm:px-2.5 py-1 sm:py-1.5 rounded-md sm:rounded-lg transition-colors flex items-center gap-0.5 sm:gap-1 shadow-sm cursor-pointer whitespace-nowrap"
+                title="搬入済みの本からSNS告知・販促文を作成します"
+              >
+                <span>📢 SNS販促</span>
+              </button>
+            </div>
+          </header>
+
+          <main className="flex-1 overflow-x-auto overflow-y-hidden p-2 sm:p-6 w-full">
+            <div className="flex gap-2 sm:gap-6 h-full items-start pb-4">
+               {COLUMNS.map(col => {
+                 const columnBooks = books.filter(book => book.status === col.id);
+                 return (
+                   <Column 
+                     key={col.id} 
+                     column={col} 
+                     books={columnBooks} 
+                     onDropCard={handleDropCard}
+                     onDelete={handleDelete}
+                     onStatusChange={handleStatusChange}
+                     onUpdateBook={handleUpdateBook}
+                     onEdit={(book) => setEditingBook(book)}
+                     onAddBook={handleAddBook}
+                   />
+                 );
+               })}
+            </div>
+          </main>
+
+          <EditModal
+            book={editingBook}
+            isOpen={!!editingBook}
+            onClose={() => setEditingBook(null)}
+            onSave={handleUpdateBook}
+          />
+
+          <SnsPromoModal
+            isOpen={isSnsModalOpen}
+            onClose={() => setIsSnsModalOpen(false)}
+            shippedBooks={shippedBooks}
+          />
+        </div>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
